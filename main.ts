@@ -1,6 +1,6 @@
-// Ember Cup entry (Node 22, standard library only): the game is this directory's game/
-// folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies
+// Ember Cup entry (Node 22, standard library only): the hand-in program for this
+// directory's game/ folder — plain static files a desktop browser loads offline
+// (game/index.html and its ES modules, no library and no network request). It copies
 // game/ and screenshots/ from beside this file to /output and writes /output/dossier.json,
 // the summary the judge reads, with the vendored make.fun library.
 //

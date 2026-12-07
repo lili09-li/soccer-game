@@ -1,5 +1,6 @@
 // A tiny static server for game/ (Node 22, standard library only), so the entry can be
-// played locally without a build step: `node serve.ts` serves game/ on http://localhost:8080.
+// played locally without a build step: run `node serve.ts` and it serves game/ on
+// http://localhost:8080 (or --port <n> for another port).
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
