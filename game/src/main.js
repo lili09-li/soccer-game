@@ -5,15 +5,18 @@
 // ?seed=N fixes the crowd and the AI's choices. ?shot=start|play|end (with &seed=N)
 // stages that scene instead of running the loop, paints it twice and sets
 // window.__shotReady for a screenshot.
-import { BALL, STEP } from './config.js';
+import { CHARGE_RATE, MAX_CHARGE, TICK } from './config.js';
 import { createRandom } from './random.js';
 import { createAudio } from './audio.js';
 import { createWorld, EVENT_GOAL_BLUE, EVENT_GOAL_RED, EVENT_KICK, EVENT_OVER, EVENT_TACKLE } from './world.js';
-import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, ACTION_SWITCH, createInput } from './input.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
 const MAX_FRAME = 0.25;
+const PITCH_LEFT = 140;
+const PITCH_TOP = 110;
+const GOAL_LINE = 820;
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
@@ -27,46 +30,46 @@ const world = createWorld(random);
 const renderer = createRenderer(canvas, random);
 const audio = createAudio();
 
-function runShot(name) {
+const runShot = (name) => {
   const scene = stageShot(name, world);
   let painted = 0;
-  function paint() {
+  const paint = () => {
     renderer.draw(world.state, scene.screen);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
-  }
+  };
   requestAnimationFrame(paint);
-}
+};
 
-function runGame() {
+const runGame = () => {
   const input = createInput(canvas);
   let screen = SCREEN_TITLE;
   let charge = 0;
   let accumulator = 0;
   let last = performance.now();
 
-  function announce(message) {
+  const announce = (message) => {
     status.textContent = message;
-  }
+  };
 
-  function startGame() {
+  const startGame = () => {
     audio.unlock();
     world.reset();
     screen = SCREEN_PLAY;
     charge = 0;
     audio.whistle(false);
     announce('Playing. Ember Reds kick off.');
-  }
+  };
 
-  function endGame() {
+  const endGame = () => {
     screen = SCREEN_OVER;
     audio.whistle(true);
     const s = world.state;
     announce(`Full time. Ember ${s.scoreRed}, Tide ${s.scoreBlue}.`);
-  }
+  };
 
-  function handleEvents(events) {
+  const handleEvents = (events) => {
     if (events & EVENT_KICK) audio.kick(0.5);
     if (events & EVENT_TACKLE) audio.kick(0.2);
     if (events & EVENT_GOAL_RED) {
@@ -79,9 +82,9 @@ function runGame() {
       announce(`Goal for Tide. ${world.state.scoreRed} — ${world.state.scoreBlue}.`);
     }
     if (events & EVENT_OVER) endGame();
-  }
+  };
 
-  function handleActions() {
+  const handleActions = () => {
     const actions = input.takeActions();
     if (actions & ACTION_MUTE) {
       const muted = audio.toggleMute();
@@ -91,6 +94,10 @@ function runGame() {
       startGame();
       return;
     }
+    if (actions & ACTION_SWITCH && screen === SCREEN_PLAY) {
+      world.switchControl();
+      announce('Switched player.');
+    }
     if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
     else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
@@ -99,22 +106,21 @@ function runGame() {
       screen = SCREEN_PLAY;
       announce('Playing.');
     }
-  }
+  };
 
-  function handleBallActions() {
+  const handleBallActions = () => {
     const player = world.controlledPlayer();
     const hasBall = world.state.ball.owner === player;
     const click = input.takeClick();
-    if (click && screen === SCREEN_PLAY) {
+    if (click !== null && screen === SCREEN_PLAY) {
       audio.unlock();
       if (hasBall) {
         const rect = canvas.getBoundingClientRect();
         const scaleX = canvas.width / rect.width;
         const scaleY = canvas.height / rect.height;
-        const pitchX = (click.x * scaleX - 140);
-        const pitchY = (click.y * scaleY - 110);
-        const nearGoal = pitchX > 820;
-        if (nearGoal) handleEvents(world.shootBall(player, 0.75));
+        const pitchX = click.x * scaleX - PITCH_LEFT;
+        const pitchY = click.y * scaleY - PITCH_TOP;
+        if (pitchX > GOAL_LINE) handleEvents(world.shootBall(player, 0.75));
         else handleEvents(world.passBall(player));
       }
       return;
@@ -131,7 +137,7 @@ function runGame() {
       world.state.charge = charge;
     }
     if (input.charging()) {
-      charge = Math.min(BALL.maxCharge, charge + BALL.chargeRate * (1 / 60));
+      charge = Math.min(MAX_CHARGE, charge + CHARGE_RATE * TICK);
       world.state.charge = charge;
     }
     if (input.takePassRelease()) {
@@ -140,41 +146,42 @@ function runGame() {
       charge = 0;
       world.state.charge = 0;
     }
-  }
+  };
 
-  function step() {
+  const stepWorld = () => {
     const dir = input.direction();
     const control = screen === SCREEN_PLAY
       ? { x: dir.x, y: dir.y, sprint: input.sprinting() }
       : null;
-    const events = world.step(STEP, control, screen === SCREEN_TITLE);
+    const events = world.step(TICK, control, screen === SCREEN_TITLE);
     handleEvents(events);
-  }
+  };
 
-  function frame(now) {
+  const frame = (now) => {
     requestAnimationFrame(frame);
     accumulator += Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
     handleActions();
     if (screen === SCREEN_PLAY) {
       handleBallActions();
-      while (accumulator >= STEP) {
-        step();
-        accumulator -= STEP;
+      while (accumulator >= TICK) {
+        stepWorld();
+        accumulator -= TICK;
         if (screen !== SCREEN_PLAY) break;
       }
     } else if (screen === SCREEN_TITLE) {
-      while (accumulator >= STEP) {
-        step();
-        accumulator -= STEP;
+      while (accumulator >= TICK) {
+        stepWorld();
+        accumulator -= TICK;
       }
     } else {
       accumulator = 0;
     }
     if (screen === SCREEN_TITLE) world.state.phase = 'title';
     renderer.draw(world.state, screen);
-    audio.crowdBed(screen === SCREEN_PLAY ? 0.02 + world.state.crowdExcite * 0.05 : 0.008);
-  }
+    const bed = screen === SCREEN_PLAY ? 0.02 + world.state.crowdExcite * 0.05 : 0.008;
+    audio.crowdBed(bed);
+  };
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && screen === SCREEN_PLAY) {
@@ -185,7 +192,7 @@ function runGame() {
 
   announce('Ember Cup. Press Enter or click to kick off.');
   requestAnimationFrame(frame);
-}
+};
 
 if (shot) runShot(shot);
 else runGame();
