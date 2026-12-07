@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Cup — 5-a-side soccer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <canvas id="game" width="1280" height="800" aria-label="Ember Cup soccer game"></canvas>
+  <p id="status" role="status" aria-live="polite">Ember Cup. Press Enter or click to kick off.</p>
+  <p class="help">WASD / arrows move · Space tap to pass, hold Space to charge a shot · Shift sprint ·
+  Click to pass toward the mouse · P pause · M mute · R restart · 2:00 match, most goals wins.</p>
+</main>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
