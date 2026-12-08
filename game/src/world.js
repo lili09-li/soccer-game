@@ -4,8 +4,10 @@
 // the match. Everything here is deterministic for a given seed: the same seed plays
 // the same match, which is what makes the screenshot scenes repeatable.
 import {
-  ACCEL, BALL_FRICTION, BALL_RADIUS, BLUE_ATTACK, CENTER_X, CENTER_Y,
-  DRIBBLE_SPEED, GOAL_HALF_WIDTH, GRAVITY, MATCH_LEN,
+  ACCEL, AI_ATTACK_PASS_CHANCE, AI_ATTACK_THIRD, AI_DECISION_MAX, AI_DECISION_MIN,
+  AI_LONG_SHOT_CENTRAL, AI_LONG_SHOT_CHANCE, AI_LONG_SHOT_DIST, AI_SHOT_CENTRAL,
+  AI_SHOT_CHANCE, BALL_FRICTION, BALL_RADIUS, BLUE_ATTACK, CENTER_X, CENTER_Y,
+  DRIBBLE_SPEED, GOAL_HALF_WIDTH, GOAL_SEGMENT_SECONDS, GRAVITY, KICK_ANIM_SECONDS, MATCH_LEN,
   PASS_INTERVAL_MAX, PASS_INTERVAL_MIN, PASS_SPEED, PITCH_HEIGHT, PITCH_WIDTH,
   PLAYER_RADIUS, RED_ATTACK, SHOT_SPEED,
   SPRINT_DRAIN, SPRINT_SPEED, STAMINA_MAX, STAMINA_REGEN, STEAL_CHANCE,
@@ -76,6 +78,9 @@ export function createWorld(random) {
           stamina: STAMINA_MAX,
           tackleCd: 0,
           passCd: random.range(PASS_INTERVAL_MIN, PASS_INTERVAL_MAX),
+          // Kick animation timer: set when the player shoots or passes, counted
+          // down in step(); render.js swings the kicking leg while it runs.
+          kickT: 0,
           faceX: attackX, faceY: 0,
         });
       }
@@ -111,6 +116,8 @@ export function createWorld(random) {
 
   // A goal: light up the scoreboard, raise a banner, fire up the crowd, and hand
   // the ball back for a kickoff. Returns which side scored, as an event flag.
+  // The match then pauses for the referee segment (GOAL_SEGMENT_SECONDS): the
+  // clock does not run while the referee shows the goal, then play resumes.
   const goalFor = (team) => {
     const ball = state.ball;
     ball.owner = null;
@@ -118,7 +125,7 @@ export function createWorld(random) {
     ball.vy = 0;
     state.crowdExcite = 1;
     state.goalFlash = 1;
-    state.bannerTime = 2.4;
+    state.bannerTime = GOAL_SEGMENT_SECONDS;
     state.banner = 'GOAL!';
     state.phase = 'goal';
     state.lastScorer = team;
@@ -153,6 +160,7 @@ export function createWorld(random) {
     player.vy *= drag;
     if (player.tackleCd > 0) player.tackleCd -= dt;
     if (player.passCd > 0) player.passCd -= dt;
+    if (player.kickT > 0) player.kickT -= dt;
   };
 
   // Push apart any two players standing on top of each other, half the overlap each.
@@ -246,6 +254,7 @@ export function createWorld(random) {
     const targetY = target.y + target.vy * lead;
     kickBall(carrier, targetX, targetY, PASS_SPEED, 0);
     state.passes += 1;
+    carrier.kickT = KICK_ANIM_SECONDS;
     carrier.passCd = random.range(PASS_INTERVAL_MIN, PASS_INTERVAL_MAX);
     return EVENT_KICK;
   };
@@ -260,6 +269,7 @@ export function createWorld(random) {
     kickBall(shooter, goalX, aimY, speed, 200 * power + 40);
     if (shooter.team === 0) state.shotsRed += 1;
     else state.shotsBlue += 1;
+    shooter.kickT = KICK_ANIM_SECONDS;
     shooter.passCd = random.range(PASS_INTERVAL_MIN, PASS_INTERVAL_MAX);
     return EVENT_KICK;
   };
@@ -351,6 +361,13 @@ export function createWorld(random) {
   // goal, pass when pressed, or shoot when close and central; off the ball, chase
   // it, support the carrier, or mark an opponent. The nearest outfield player to
   // the ball or its carrier does the chasing; the rest hold their shape.
+  //
+  // v2 shooting (shared by both teams, so it is symmetric): once the carrier is
+  // inside the attacking third it decides every 1.3–2.3 s instead of every 2–4 s,
+  // shoots from a wider zone (340 out, ±190 central) with 70% intent, tries a
+  // long shot from 460 when nobody is tight on it, and passes at random only
+  // 25% of the time there instead of 45%. Teammates also push deeper to support
+  // a carrier in the third. The old behaviour outside the third is unchanged.
   const fieldBrain = (player, dt) => {
     const ball = state.ball;
     const attackDir = player.team === 0 ? 1 : -1;
@@ -360,13 +377,22 @@ export function createWorld(random) {
       const distGoal = Math.abs(foeGoalX - player.x);
       const foe = nearestFoe(player);
       const press = foe === null ? 999 : gap(foe, player);
+      const inThird = distGoal < AI_ATTACK_THIRD;
       if (player.passCd <= 0) {
-        player.passCd = random.range(2.0, 4.0);
-        const nearGoal = distGoal < 280 && Math.abs(player.y - CENTER_Y) < 150;
-        if (nearGoal && random.next() < 0.7) {
+        player.passCd = inThird
+          ? random.range(AI_DECISION_MIN, AI_DECISION_MAX)
+          : random.range(2.0, 4.0);
+        const nearGoal = distGoal < AI_ATTACK_THIRD && Math.abs(player.y - CENTER_Y) < AI_SHOT_CENTRAL;
+        if (nearGoal && random.next() < AI_SHOT_CHANCE) {
           return shootBall(player, 0.55 + random.next() * 0.4);
         }
-        if (press < 70 || random.next() < 0.45) return passBall(player);
+        const longShot = !nearGoal && distGoal < AI_LONG_SHOT_DIST
+          && Math.abs(player.y - CENTER_Y) < AI_LONG_SHOT_CENTRAL && press > 70;
+        if (longShot && random.next() < AI_LONG_SHOT_CHANCE) {
+          return shootBall(player, 0.45 + random.next() * 0.35);
+        }
+        const passChance = inThird ? AI_ATTACK_PASS_CHANCE : 0.45;
+        if (press < 70 || random.next() < passChance) return passBall(player);
       }
       // Pressed hard: get rid of it soon instead of waiting for the next decision.
       if (press < 48) player.passCd = Math.min(player.passCd, 0.25);
@@ -377,7 +403,13 @@ export function createWorld(random) {
 
     if (ball.owner !== null && ball.owner.team === player.team) {
       const carrier = ball.owner;
-      const spreadX = player.homeX + (carrier.x - player.homeX) * 0.35 + attackDir * 60;
+      const carrierGoal = Math.abs(foeGoalX - carrier.x);
+      const carrierInThird = carrierGoal < AI_ATTACK_THIRD;
+      // Deeper supporting runs when the carrier is in the attacking third: the
+      // push forward is bigger and the mates drift further up the pitch.
+      const forwardPush = carrierInThird ? 110 : 60;
+      const drift = carrierInThird ? 0.55 : 0.35;
+      const spreadX = player.homeX + (carrier.x - player.homeX) * drift + attackDir * forwardPush;
       const spreadY = player.homeY + (carrier.y - player.homeY) * 0.3;
       const spotX = clamp(spreadX, 60, PITCH_WIDTH - 60);
       const spotY = clamp(spreadY, 60, PITCH_HEIGHT - 60);

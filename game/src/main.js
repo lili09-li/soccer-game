@@ -9,7 +9,7 @@ import { CHARGE_RATE, MAX_CHARGE, TICK } from './config.js';
 import { createRandom } from './random.js';
 import { createAudio } from './audio.js';
 import { createWorld, EVENT_GOAL_BLUE, EVENT_GOAL_RED, EVENT_KICK, EVENT_OVER, EVENT_TACKLE } from './world.js';
-import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, ACTION_SWITCH, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_DEMO, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, ACTION_SWITCH, createInput } from './input.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
@@ -45,6 +45,11 @@ const runShot = (name) => {
 const runGame = () => {
   const input = createInput(canvas);
   let screen = SCREEN_TITLE;
+  // How the match is played: 'human' — you steer one Ember player (C switches
+  // which one, the other nine players are AI); 'demo' — both teams are AI and
+  // you watch. The title screen offers both; Enter starts human mode, 2 starts
+  // the demo. The world, the clock and the referee segment are the same either way.
+  let mode = 'human';
   let charge = 0;
   let accumulator = 0;
   let last = performance.now();
@@ -53,13 +58,20 @@ const runGame = () => {
     status.textContent = message;
   };
 
-  const startGame = () => {
+  const startGame = (nextMode) => {
     audio.unlock();
     world.reset();
+    mode = nextMode;
+    if (mode === 'demo') {
+      // No human player: nobody wears the yellow ring, every shirt is AI.
+      world.state.controlled = -1;
+    }
     screen = SCREEN_PLAY;
     charge = 0;
     audio.whistle(false);
-    announce('Playing. Ember Reds kick off.');
+    announce(mode === 'demo'
+      ? 'Watching AI vs AI. Press R to play again.'
+      : 'Playing. Ember Reds kick off. You are Ember — C switches your player, the rest are AI.');
   };
 
   const endGame = () => {
@@ -91,14 +103,15 @@ const runGame = () => {
       announce(muted ? 'Muted.' : 'Sound on.');
     }
     if (actions & ACTION_RESTART && screen !== SCREEN_TITLE) {
-      startGame();
+      startGame(mode);
       return;
     }
-    if (actions & ACTION_SWITCH && screen === SCREEN_PLAY) {
+    if (actions & ACTION_SWITCH && screen === SCREEN_PLAY && mode === 'human') {
       world.switchControl();
       announce('Switched player.');
     }
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
+    if (actions & ACTION_DEMO && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame('demo');
+    else if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame('human');
     else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
       announce('Paused.');
@@ -150,7 +163,8 @@ const runGame = () => {
 
   const stepWorld = () => {
     const dir = input.direction();
-    const control = screen === SCREEN_PLAY
+    // In demo mode nobody is human-controlled: every player is AI.
+    const control = screen === SCREEN_PLAY && mode === 'human'
       ? { x: dir.x, y: dir.y, sprint: input.sprinting() }
       : null;
     const events = world.step(TICK, control, screen === SCREEN_TITLE);
@@ -163,7 +177,7 @@ const runGame = () => {
     last = now;
     handleActions();
     if (screen === SCREEN_PLAY) {
-      handleBallActions();
+      if (mode === 'human') handleBallActions();
       while (accumulator >= TICK) {
         stepWorld();
         accumulator -= TICK;

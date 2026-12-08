@@ -7,6 +7,7 @@ export const ACTION_PAUSE = 2;
 export const ACTION_RESTART = 4;
 export const ACTION_MUTE = 8;
 export const ACTION_SWITCH = 16;
+export const ACTION_DEMO = 32;
 
 // Which keys move the player, as [x, y] steps. Both WASD and the arrows count.
 const MOVES = {
@@ -27,6 +28,7 @@ const SINGLE_ACTIONS = {
   r: ACTION_RESTART,
   m: ACTION_MUTE,
   c: ACTION_SWITCH,
+  2: ACTION_DEMO,
 };
 
 export function createInput(canvas) {

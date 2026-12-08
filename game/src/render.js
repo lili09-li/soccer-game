@@ -1,6 +1,10 @@
 // Ember Cup renderer: one canvas, one job — paint the stadium, the pitch, the players,
 // the ball and the scoreboard, plus the title, pause, goal and full-time overlays.
 // The judge sees the game through screenshots, so every screen must read at a glance.
+//
+// v2: players are drawn as little human figures — head, torso in team colours, legs
+// that stride as they run, facing the way they move — instead of plain dots, so the
+// pitch reads as people playing football at a glance in a screenshot.
 import {
   BALL_RADIUS, BLUE_KIT, BLUE_TRIM, CENTER_X, CENTER_Y, GOAL_DEPTH, GOAL_WIDTH,
   PITCH_HEIGHT, PITCH_WIDTH, PLAYER_RADIUS, RED_KIT, RED_TRIM,
@@ -143,53 +147,129 @@ export function createRenderer(canvas, random) {
     }
   };
 
-  const drawPlayers = (state, controlledIndex) => {
+  // One player as a little human figure, about 44 px tall: legs that stride as
+  // they run, a torso in the team kit with the shirt number on it, arms at the
+  // sides, and a head turned toward the way the player is facing. The figure is
+  // drawn around the player's (x, y) — head above, feet below — so the pitch
+  // still reads the same positions as the old dot did, just as people.
+  const drawPlayers = (state, controlledIndex, time) => {
     const kitFor = (team) => (team === 0 ? RED_KIT : BLUE_KIT);
     const trimFor = (team) => (team === 0 ? RED_TRIM : BLUE_TRIM);
     state.players.forEach((player, index) => {
       const x = ORIGIN_X + player.x;
       const y = ORIGIN_Y + player.y;
       const isControlled = index === controlledIndex && state.phase !== 'over';
+      // How hard the legs swing: still when standing, a full stride at a sprint.
+      const speed = Math.hypot(player.vx, player.vy);
+      const stride = Math.sin(time * 10 + index * 1.7) * Math.min(1, speed / 220) * 7;
+      // What the figure is doing right now: celebrating a goal (the scoring team
+      // throws both arms up and jumps), swinging a kick just after shooting or
+      // passing, or swaying gently on the spot when idle.
+      const celebrating = state.phase === 'goal' && player.team === state.lastScorer;
+      const kicking = player.kickT > 0;
+      const sway = speed < 20 && !celebrating && !kicking ? Math.sin(time * 2 + index * 1.7) * 1.5 : 0;
+      const bx = x + sway;
+      const by = y + (celebrating ? -3 : 0);
+      // Shadow under the feet.
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.ellipse(x + 2, y + 17, PLAYER_RADIUS, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
       if (isControlled) {
         ctx.strokeStyle = '#ffd23f';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(x, y, PLAYER_RADIUS + 7, 0, Math.PI * 2);
+        ctx.arc(x, y - 4, PLAYER_RADIUS + 9, 0, Math.PI * 2);
         ctx.stroke();
         ctx.fillStyle = '#ffd23f';
         ctx.beginPath();
-        ctx.moveTo(x, y - PLAYER_RADIUS - 16);
-        ctx.lineTo(x - 7, y - PLAYER_RADIUS - 26);
-        ctx.lineTo(x + 7, y - PLAYER_RADIUS - 26);
+        ctx.moveTo(x, y - 44);
+        ctx.lineTo(x - 7, y - 34);
+        ctx.lineTo(x + 7, y - 34);
         ctx.closePath();
         ctx.fill();
       }
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      // Legs: a kick swings one leg through toward where the figure faces, a
+      // celebration bounces on two feet together, otherwise two dark strides
+      // swinging opposite each other while running.
+      ctx.strokeStyle = '#1c1c1c';
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.ellipse(x + 2, y + PLAYER_RADIUS - 2, PLAYER_RADIUS, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = kitFor(player.team);
-      ctx.beginPath();
-      ctx.arc(x, y, PLAYER_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = trimFor(player.team);
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(x, y, PLAYER_RADIUS - 1.5, 0, Math.PI * 2);
+      if (kicking) {
+        ctx.moveTo(bx - 4, by + 8);
+        ctx.lineTo(bx - 4, by + 18);
+        ctx.moveTo(bx + 4, by + 8);
+        ctx.lineTo(bx + 4 + player.faceX * 13, by + 15);
+      } else if (celebrating) {
+        ctx.moveTo(bx - 4, by + 8);
+        ctx.lineTo(bx - 6, by + 17);
+        ctx.moveTo(bx + 4, by + 8);
+        ctx.lineTo(bx + 6, by + 17);
+      } else {
+        ctx.moveTo(bx - 4, by + 8);
+        ctx.lineTo(bx - 4 + stride, by + 18);
+        ctx.moveTo(bx + 4, by + 8);
+        ctx.lineTo(bx + 4 - stride, by + 18);
+      }
       ctx.stroke();
+      // Arms: thrown up in celebration, thrown back on a kick, otherwise
+      // swinging against the legs while running, hanging loose while idle.
+      ctx.strokeStyle = trimFor(player.team);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      if (celebrating) {
+        ctx.moveTo(bx - 9, by - 6);
+        ctx.lineTo(bx - 14, by - 22);
+        ctx.moveTo(bx + 9, by - 6);
+        ctx.lineTo(bx + 14, by - 22);
+      } else if (kicking) {
+        ctx.moveTo(bx - 9, by - 6);
+        ctx.lineTo(bx - 13 - player.faceX * 4, by + 4);
+        ctx.moveTo(bx + 9, by - 6);
+        ctx.lineTo(bx + 13 - player.faceX * 4, by + 4);
+      } else {
+        ctx.moveTo(bx - 9, by - 6);
+        ctx.lineTo(bx - 13, by + 4 - stride * 0.5);
+        ctx.moveTo(bx + 9, by - 6);
+        ctx.lineTo(bx + 13, by + 4 + stride * 0.5);
+      }
+      ctx.stroke();
+      // Torso: the team shirt, trim outline, number on the chest.
+      ctx.fillStyle = kitFor(player.team);
+      ctx.fillRect(bx - 9, by - 10, 18, 20);
+      ctx.strokeStyle = trimFor(player.team);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx - 9, by - 10, 18, 20);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.font = 'bold 12px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(player.num), x, y + 0.5);
+      ctx.fillText(String(player.num), bx, by + 0.5);
+      // Head: skin circle turned a little toward the facing direction, dark hair
+      // on top, so each figure clearly faces one way.
+      const headX = bx + player.faceX * 3;
+      const headY = by - 17 + player.faceY * 2;
+      ctx.fillStyle = '#f2c89b';
+      ctx.beginPath();
+      ctx.arc(headX, headY, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#7a5a3a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(headX, headY, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#2b2118';
+      ctx.beginPath();
+      ctx.arc(headX, headY, 7.5, Math.PI, Math.PI * 2);
+      ctx.fill();
       if (player.role === 'GK') {
         ctx.fillStyle = '#ffd23f';
         ctx.font = 'bold 10px system-ui, sans-serif';
-        ctx.fillText('GK', x, y - PLAYER_RADIUS - 8);
+        ctx.fillText('GK', bx, by - 32);
       }
       if (isControlled) {
         const w = 44;
-        const barY = y + PLAYER_RADIUS + 5;
+        const barY = by + 22;
         panel(x - w / 2, barY, w, 6, 'rgba(0,0,0,0.55)');
         const staminaColor = player.stamina > 30 ? '#7CFC00' : '#ff5252';
         panel(x - w / 2, barY, (w * player.stamina) / 100, 6, staminaColor);
@@ -271,6 +351,59 @@ export function createRenderer(canvas, random) {
     }
   };
 
+  // The referee's segment after a goal: a little referee figure in a striped
+  // shirt, one arm raised with the whistle, standing at the centre spot while
+  // the GOAL! banner is up. Drawn in code like everything else — no images.
+  const drawReferee = () => {
+    const x = 640;
+    const y = 560;
+    // Legs: black trousers.
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(x - 6, y + 40);
+    ctx.lineTo(x - 9, y + 68);
+    ctx.moveTo(x + 6, y + 40);
+    ctx.lineTo(x + 9, y + 68);
+    ctx.stroke();
+    // Torso: a black-and-white striped shirt.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 18, y, 36, 42);
+    ctx.fillStyle = '#111111';
+    ctx.fillRect(x - 18, y, 9, 42);
+    ctx.fillRect(x, y, 9, 42);
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x - 18, y, 36, 42);
+    // Left arm down, right arm raised with the whistle.
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(x - 18, y + 8);
+    ctx.lineTo(x - 26, y + 26);
+    ctx.moveTo(x + 18, y + 8);
+    ctx.lineTo(x + 30, y - 16);
+    ctx.stroke();
+    ctx.fillStyle = '#ffd23f';
+    ctx.beginPath();
+    ctx.arc(x + 32, y - 18, 5, 0, Math.PI * 2);
+    ctx.fill();
+    // Head with a black cap.
+    ctx.fillStyle = '#f2c89b';
+    ctx.beginPath();
+    ctx.arc(x, y - 12, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111111';
+    ctx.beginPath();
+    ctx.arc(x, y - 12, 10, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('The referee points to the centre spot — play resumes', x, y + 92);
+  };
+
   const drawTitle = () => {
     panel(0, 0, CANVAS_W, CANVAS_H, 'rgba(8,20,12,0.82)');
     ctx.textAlign = 'center';
@@ -289,6 +422,10 @@ export function createRenderer(canvas, random) {
     ctx.fillStyle = '#7CFC00';
     ctx.font = 'bold 30px system-ui, sans-serif';
     ctx.fillText('First to lead when the 2:00 clock hits zero wins — press Enter to kick off', 640, 520);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '22px system-ui, sans-serif';
+    ctx.fillText('Enter — Human vs AI: you are Ember, C switches the player you control', 640, 560);
+    ctx.fillText('2 — Watch AI vs AI: both teams play themselves', 640, 592);
     ctx.fillStyle = '#9aa5b1';
     ctx.font = '17px system-ui, sans-serif';
     ctx.fillText('Two-minute match · no offside · goals, tackles, stamina and a roaring crowd', 640, 580);
@@ -325,10 +462,11 @@ export function createRenderer(canvas, random) {
       drawPitch();
       drawGoals();
       drawBall(state);
-      drawPlayers(state, state.controlled);
+      drawPlayers(state, state.controlled, time);
       drawScoreboard(state, screen);
       if (state.phase === 'goal' && screen === SCREEN_PLAY) {
         drawBanner('GOAL!', `${state.scoreRed} — ${state.scoreBlue}`);
+        drawReferee();
       }
       if (screen === SCREEN_TITLE) drawTitle();
       if (screen === SCREEN_PAUSED) drawBanner('PAUSED', 'Press P to resume');

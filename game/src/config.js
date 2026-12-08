@@ -57,9 +57,35 @@ export const CHARGE_RATE = 1.4;
 
 // The AI: how close an opponent must be before a carrier is pressed, how close
 // to goal before a shot is worth it, and how often a carrier looks to pass.
+// v2: the carrier decides much faster once it reaches the attacking third, shoots
+// from a wider zone and more often, tries a long shot when unmarked, and passes
+// less at random there — so both sides actually shoot instead of circulating the
+// ball in midfield. All five values are shared by both teams, so the change is
+// symmetric: neither side gets a one-sided advantage.
 export const PASS_INTERVAL_MIN = 2.2;
 export const PASS_INTERVAL_MAX = 4.5;
 export const AI_REACTION = 0.12;
+// Inside this distance of the opposing goal, the carrier is in the attacking third.
+export const AI_ATTACK_THIRD = 340;
+// A shot is on inside the attacking third, within this distance of the centre line.
+export const AI_SHOT_CENTRAL = 190;
+export const AI_SHOT_CHANCE = 0.7;
+// A long shot: further out, narrower, only when nobody is tight on the carrier.
+export const AI_LONG_SHOT_DIST = 460;
+export const AI_LONG_SHOT_CENTRAL = 170;
+export const AI_LONG_SHOT_CHANCE = 0.18;
+// Decision interval inside the attacking third (outside it, PASS_INTERVAL_* applies).
+export const AI_DECISION_MIN = 1.3;
+export const AI_DECISION_MAX = 2.3;
+// Random-pass chance inside the attacking third (outside it, 0.45).
+export const AI_ATTACK_PASS_CHANCE = 0.25;
+
+// How long the referee segment lasts after a goal: play pauses, the referee
+// shows the goal, then the match resumes. The clock does not run during it.
+export const GOAL_SEGMENT_SECONDS = 3.5;
+
+// How long a player's kick swing lasts after shooting or passing (seconds).
+export const KICK_ANIM_SECONDS = 0.4;
 
 // Where the staged screenshot scenes sit in the match (seconds from kickoff).
 export const SHOT_START_SECONDS = 4;
