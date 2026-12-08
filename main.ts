@@ -4,6 +4,11 @@
 // game/ and screenshots/ from beside this file to /output and writes /output/dossier.json,
 // the summary the judge reads, with the vendored make.fun library.
 //
+// v2.3: the players are drawn by the vendored character art in
+// game/vendor/ember-characters.js (loaded by a classic script in index.html);
+// render.js is the integration glue that calls it. This file itself is unchanged
+// apart from this note.
+//
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
@@ -85,7 +90,7 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     const files: { path: string; bytes: number }[] = [];
     const directories: string[] = [];
     const longPaths: string[] = [];
-    // The entries in each directory at the tree's root, at any depth: where a count over the cap comes from.
+    // The entries in each directory at any depth: where a count over the cap comes from.
     const under = new Map<string, number>();
     let entries = 0;
     const stack = [''];
