@@ -1,10 +1,14 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules
+// The screenshot scenes behind ?shot=start|play|end|goal. Each one plays the real rules
 // forward from a fresh world, steered by a simple autopilot that moves the controlled
 // red player toward the ball and passes or shoots when it makes sense, so every frame
 // is what a real match looks like and the same seed always gives the same frame.
+//
+// v2.2: the play scene is staged in the PERSONAL camera — a close-up following the
+// controlled player — so the screenshot shows the rebuilt models up close instead
+// of the whole pitch. The other scenes stay global.
 import { CENTER_Y, GOAL_SEGMENT_SECONDS, PITCH_WIDTH, SHOT_END_SECONDS, SHOT_PLAY_SECONDS, TICK } from './config.js';
 import { EVENT_GOAL_BLUE, EVENT_GOAL_RED, EVENT_OVER } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+import { CAMERA_PERSONAL, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 
 const autopilot = (world) => {
   const state = world.state;
@@ -39,9 +43,10 @@ export function stageShot(name, world) {
     return { screen: SCREEN_TITLE };
   }
   if (name === 'goal') {
-    // Play forward until the first goal, then stop at once: the world is still
-    // in its referee segment (banner up, referee on the pitch, clock paused),
-    // which is exactly the frame this screenshot shows.
+    // Play forward until the first goal, then let the celebration run about a
+    // third of the way in (1.2 s of the 3.5 s segment) and stop there: the
+    // scorer is mid-celebration — spinning, sliding or pointing — the GOAL!
+    // banner names them, the clock is paused, and there is no referee figure.
     const steps = Math.round(SHOT_END_SECONDS / TICK);
     let lastPassStep = -1000;
     let lastShotStep = -1000;
@@ -58,7 +63,11 @@ export function stageShot(name, world) {
         world.shootBall(carrier, plan.power);
         lastShotStep = i;
       }
-      if (events & (EVENT_GOAL_RED | EVENT_GOAL_BLUE)) return { screen: SCREEN_PLAY, goals: 1 };
+      if (events & (EVENT_GOAL_RED | EVENT_GOAL_BLUE)) {
+        const celebrateSteps = Math.round(1.2 / TICK);
+        for (let j = 0; j < celebrateSteps; j += 1) world.step(TICK, null, false);
+        return { screen: SCREEN_PLAY, goals: 1 };
+      }
       if (events & EVENT_OVER) break;
     }
     return { screen: SCREEN_PLAY, goals: 0 };
@@ -92,7 +101,9 @@ export function stageShot(name, world) {
   if (name === 'play') {
     // Keep playing until someone has just kicked (a fresh kick swing, kickT
     // above 0.2), so the mid-match shot catches a player mid-action — a leg
-    // swinging through a pass or shot — instead of a still frame.
+    // swinging through a pass or shot — instead of a still frame. This scene is
+    // staged in the personal camera, so the close-up shows the kick and the
+    // rebuilt models instead of the whole pitch.
     const extraSteps = Math.round(2 / TICK);
     for (let i = 0; i < extraSteps; i += 1) {
       if (world.state.players.some((player) => player.kickT > 0.2)) break;
@@ -104,6 +115,7 @@ export function stageShot(name, world) {
       if (plan.action === 'shoot' && world.state.ball.owner === carrier) world.shootBall(carrier, plan.power);
       if (world.state.phase === 'goal' || world.state.phase === 'over') break;
     }
+    return { screen: SCREEN_PLAY, goals, view: CAMERA_PERSONAL };
   }
   const over = world.state.phase === 'over';
   return { screen: over ? SCREEN_OVER : SCREEN_PLAY, goals };
