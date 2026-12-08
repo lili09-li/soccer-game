@@ -1,13 +1,15 @@
 // Keyboard and mouse: WASD or arrows to move, Space to pass or charge a shot,
-// Shift to sprint, C to switch to another red player, P to pause, M to mute,
-// R to restart, Enter to start. Clicking the pitch passes toward that spot;
-// clicking near the opponent goal shoots instead.
+// Shift to sprint, C to switch to another red player, V to switch the camera
+// between the whole pitch and a close-up that follows your player, P to pause,
+// M to mute, R to restart, Enter to start. Clicking the pitch passes toward that
+// spot; clicking near the opponent goal shoots instead.
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
 export const ACTION_RESTART = 4;
 export const ACTION_MUTE = 8;
 export const ACTION_SWITCH = 16;
 export const ACTION_DEMO = 32;
+export const ACTION_CAMERA = 64;
 
 // Which keys move the player, as [x, y] steps. Both WASD and the arrows count.
 const MOVES = {
@@ -28,6 +30,7 @@ const SINGLE_ACTIONS = {
   r: ACTION_RESTART,
   m: ACTION_MUTE,
   c: ACTION_SWITCH,
+  v: ACTION_CAMERA,
   2: ACTION_DEMO,
 };
 
@@ -38,7 +41,11 @@ export function createInput(canvas) {
   let passUp = false;
   let pointer = null;
 
-  const readKey = (event) => (event.key.length === 1 ? event.key.toLowerCase() : event.key);
+  // Every key is lowercased, including multi-character ones: the browser reports
+  // 'Enter', 'ArrowLeft' and 'Shift', and the action table below is all lowercase.
+  // (Without this, Enter never matched 'enter' and the title screen would not
+  // start on Enter at all.)
+  const readKey = (event) => event.key.toLowerCase();
   const scrollsPage = (key) => key === ' ' || key.startsWith('arrow');
 
   const onDown = (event) => {

@@ -5,9 +5,37 @@
 // v2: players are drawn as little human figures — head, torso in team colours, legs
 // that stride as they run, facing the way they move — instead of plain dots, so the
 // pitch reads as people playing football at a glance in a screenshot.
+//
+// v2.1: after a goal there is no referee figure — the referee is hard to draw well,
+// so the moment belongs to the players instead. The scorer does their own
+// celebration, different for every shirt number, while teammates throw their arms
+// up: No. 1 star-jumps, No. 2 jumps with both arms up, No. 3 slides on his knees,
+// No. 7 backflips, No. 9 kneels and points at the shirt. The same scorer always does
+// the same celebration, so each shirt has a signature.
+//
+// v2.2: two cameras, switched with V — GLOBAL shows the whole pitch as before,
+// PERSONAL zooms in about 1.9x and follows one player (the one you control in
+// human mode, the ball carrier in AI-vs-AI), so the models read up close. And the
+// models themselves are rebuilt: proper proportions with shorts, socks and boots,
+// shirt sleeves and a collar, a number with an outline, and a face — each shirt
+// has its own skin tone and hair, and keepers wear a yellow kit with gloves.
+//
+// v2.3: the little-human figures now come from the vendored character art in
+// game/vendor/ember-characters.js (window.EmberCharacters, loaded by a classic
+// script in index.html before this module). render.js no longer draws the figures
+// itself: it maps each player's state onto the vendor draw() call — which action
+// they are doing, how far into it, where their feet are and which way they face
+// — and keeps the controlled-player ring, the keeper's GK label and the stamina
+// bar around them. The vendor file draws each shirt's own look (skin, hair,
+// headband, keeper's yellow kit and white gloves) and its own celebration per
+// shirt number, including No. 7's backflip. If the vendor script ever fails to
+// load, a plain shirt dot with the number is drawn instead, so the match stays
+// playable. Nothing else changes: the cameras, the clock, the scoring and the
+// celebrations' timing are exactly as in v2.2.
 import {
-  BALL_RADIUS, BLUE_KIT, BLUE_TRIM, CENTER_X, CENTER_Y, GOAL_DEPTH, GOAL_WIDTH,
-  PITCH_HEIGHT, PITCH_WIDTH, PLAYER_RADIUS, RED_KIT, RED_TRIM,
+  BALL_RADIUS, BLUE_KIT, BLUE_TRIM, CAMERA_FOLLOW, CAMERA_ZOOM, CENTER_X, CENTER_Y,
+  GOAL_DEPTH, GOAL_SEGMENT_SECONDS, GOAL_WIDTH, KICK_ANIM_SECONDS, PITCH_HEIGHT,
+  PITCH_WIDTH, PLAYER_RADIUS, RED_KIT, RED_TRIM,
 } from './config.js';
 
 export const SCREEN_TITLE = 'title';
@@ -15,10 +43,17 @@ export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
 
+export const CAMERA_GLOBAL = 'global';
+export const CAMERA_PERSONAL = 'personal';
+
 const CANVAS_W = 1280;
 const CANVAS_H = 800;
 const ORIGIN_X = 140;
 const ORIGIN_Y = 110;
+// How tall a player figure stands, in pitch pixels: 46 in the global view,
+// about 87 in the personal close-up (the 1.9x zoom). The vendor figure's feet
+// sit 18 px below the player's centre, where the old figure's feet were.
+const PLAYER_HEIGHT = 46;
 // The crowd dots live in three bands: the two side stands and the bottom strip.
 // A dot's band is picked by one random draw, then its position, colour and phase.
 const CROWD_COLORS = ['#f5f5f5', '#ffd23f', '#ff8a80', '#90caf9', '#a5d6a7', '#ffcc80', '#ce93d8'];
@@ -27,6 +62,17 @@ const CROWD_BANDS = [
   { upTo: 0.84, xMin: 1152, xMax: 1272, yMin: 100, yMax: 760 },
   { upTo: 1, xMin: 140, xMax: 1140, yMin: 772, yMax: 794 },
 ];
+
+// One celebration per shirt number — the same scorer always does the same one,
+// so each shirt has a signature move. Teammates who did not score just throw
+// their arms up ('mate'). The names are shown on the GOAL! banner.
+const CELEBRATIONS = {
+  1: { style: 'star', name: 'Star Jump' },
+  2: { style: 'arms', name: 'Arms-Up Jump' },
+  3: { style: 'slide', name: 'Knee Slide' },
+  7: { style: 'backflip', name: 'Backflip' },
+  9: { style: 'point', name: 'Shirt Point' },
+};
 
 const pad2 = (n) => String(n).padStart(2, '0');
 const formatClock = (seconds) => {
@@ -38,6 +84,17 @@ export function createRenderer(canvas, random) {
   const ctx = canvas.getContext('2d');
   canvas.width = CANVAS_W;
   canvas.height = CANVAS_H;
+
+  // The camera: 'global' is the whole pitch (zoom 1, centred on the canvas);
+  // 'personal' zooms in on one player and follows them smoothly, clamped so
+  // the window never drifts far off the pitch. The focus target is set every
+  // frame by main.js (screen coordinates, i.e. canvas pixels).
+  let cameraMode = CAMERA_GLOBAL;
+  let camX = CANVAS_W / 2;
+  let camY = 430;
+  let focusX = CANVAS_W / 2;
+  let focusY = 430;
+  let focusLabel = '';
 
   const crowd = [];
   for (let i = 0; i < 520; i += 1) {
@@ -147,34 +204,99 @@ export function createRenderer(canvas, random) {
     }
   };
 
-  // One player as a little human figure, about 44 px tall: legs that stride as
-  // they run, a torso in the team kit with the shirt number on it, arms at the
-  // sides, and a head turned toward the way the player is facing. The figure is
-  // drawn around the player's (x, y) — head above, feet below — so the pitch
-  // still reads the same positions as the old dot did, just as people.
+  // One player as a little human figure, drawn by the vendored character art
+  // (window.EmberCharacters, game/vendor/ember-characters.js): head, shirt,
+  // striding legs, facing the way they move — about 46 px tall in the global
+  // view, about 87 px in the personal close-up. The vendor file draws the
+  // figure, its shadow and its effects; this function only maps the game state
+  // onto its draw() call: which action the player is doing, how far into it,
+  // where their feet are and which way they face.
+  //
+  // After a goal the scoring team celebrates for the whole goal segment. The
+  // scorer does their own move, picked by shirt number (the vendor file holds
+  // the same per-number table, including No. 7's backflip); the teammates throw
+  // their arms up. The celebration time comes from the world's bannerTime, so
+  // a staged goal screenshot always shows the same pose.
+  //
+  // Two passes: first every figure, then the overlays — the controlled
+  // player's yellow ring and marker, the keeper's GK label and the stamina
+  // bar. The overlays go on top, so a controlled player stays identifiable
+  // even when another figure stands in front of them in a crowd.
   const drawPlayers = (state, controlledIndex, time) => {
-    const kitFor = (team) => (team === 0 ? RED_KIT : BLUE_KIT);
-    const trimFor = (team) => (team === 0 ? RED_TRIM : BLUE_TRIM);
+    const characters = typeof window !== 'undefined' ? window.EmberCharacters : undefined;
+    state.players.forEach((player, index) => {
+      const x = ORIGIN_X + player.x;
+      const y = ORIGIN_Y + player.y;
+      const speed = Math.hypot(player.vx, player.vy);
+      const celebrating = state.phase === 'goal' && player.team === state.lastScorer;
+      const isScorer = celebrating && state.scorer === player;
+      // Feet anchor: the vendor figure stands on this point, 18 px below the
+      // player's centre — where the old figure's feet were — so the pitch
+      // still reads the same positions, just as people.
+      const feetY = y + 18;
+      const facing = player.faceX >= 0 ? 1 : -1;
+      // Eyes toward the ball when it is clearly to one side, else the way the
+      // player faces.
+      const look = Math.sign(state.ball.x - player.x) || facing;
+      // What the figure is doing right now, and how far into it: its own
+      // celebration when it scored, the teammates' arms-up when their side
+      // scored, a kick swing just after shooting or passing, a run when it
+      // moves, or a gentle sway on the spot when idle. Run, idle and cheer
+      // take absolute time, so each shirt gets its own phase offset and the
+      // team does not swing in step; kick and celebration take time since the
+      // kick or the goal.
+      let action;
+      let animT;
+      if (isScorer) {
+        action = 'celebrate';
+        animT = GOAL_SEGMENT_SECONDS - state.bannerTime;
+      } else if (celebrating) {
+        action = 'cheer';
+        animT = time + index * 0.35;
+      } else if (player.kickT > 0) {
+        action = state.lastShooter === player ? 'shoot' : 'pass';
+        animT = KICK_ANIM_SECONDS - player.kickT;
+      } else if (speed >= 20) {
+        action = 'run';
+        animT = time + index * 0.35;
+      } else {
+        action = 'idle';
+        animT = time + index * 0.35;
+      }
+      if (characters !== undefined && typeof characters.draw === 'function') {
+        characters.draw(ctx, {
+          team: player.team === 0 ? 'red' : 'blue',
+          number: player.num,
+          action,
+          t: animT,
+          x,
+          y: feetY,
+          height: PLAYER_HEIGHT,
+          facing,
+          look,
+        });
+      } else {
+        // Fallback if the vendor script failed to load: a plain shirt dot with
+        // the number, so the match is still playable and readable.
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.beginPath();
+        ctx.ellipse(x + 2, feetY, PLAYER_RADIUS, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = player.team === 0 ? RED_KIT : BLUE_KIT;
+        ctx.beginPath();
+        ctx.arc(x, y - 4, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(player.num), x, y - 4);
+      }
+    });
     state.players.forEach((player, index) => {
       const x = ORIGIN_X + player.x;
       const y = ORIGIN_Y + player.y;
       const isControlled = index === controlledIndex && state.phase !== 'over';
-      // How hard the legs swing: still when standing, a full stride at a sprint.
-      const speed = Math.hypot(player.vx, player.vy);
-      const stride = Math.sin(time * 10 + index * 1.7) * Math.min(1, speed / 220) * 7;
-      // What the figure is doing right now: celebrating a goal (the scoring team
-      // throws both arms up and jumps), swinging a kick just after shooting or
-      // passing, or swaying gently on the spot when idle.
-      const celebrating = state.phase === 'goal' && player.team === state.lastScorer;
-      const kicking = player.kickT > 0;
-      const sway = speed < 20 && !celebrating && !kicking ? Math.sin(time * 2 + index * 1.7) * 1.5 : 0;
-      const bx = x + sway;
-      const by = y + (celebrating ? -3 : 0);
-      // Shadow under the feet.
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      ctx.beginPath();
-      ctx.ellipse(x + 2, y + 17, PLAYER_RADIUS, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
       if (isControlled) {
         ctx.strokeStyle = '#ffd23f';
         ctx.lineWidth = 3;
@@ -189,87 +311,16 @@ export function createRenderer(canvas, random) {
         ctx.closePath();
         ctx.fill();
       }
-      // Legs: a kick swings one leg through toward where the figure faces, a
-      // celebration bounces on two feet together, otherwise two dark strides
-      // swinging opposite each other while running.
-      ctx.strokeStyle = '#1c1c1c';
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      if (kicking) {
-        ctx.moveTo(bx - 4, by + 8);
-        ctx.lineTo(bx - 4, by + 18);
-        ctx.moveTo(bx + 4, by + 8);
-        ctx.lineTo(bx + 4 + player.faceX * 13, by + 15);
-      } else if (celebrating) {
-        ctx.moveTo(bx - 4, by + 8);
-        ctx.lineTo(bx - 6, by + 17);
-        ctx.moveTo(bx + 4, by + 8);
-        ctx.lineTo(bx + 6, by + 17);
-      } else {
-        ctx.moveTo(bx - 4, by + 8);
-        ctx.lineTo(bx - 4 + stride, by + 18);
-        ctx.moveTo(bx + 4, by + 8);
-        ctx.lineTo(bx + 4 - stride, by + 18);
-      }
-      ctx.stroke();
-      // Arms: thrown up in celebration, thrown back on a kick, otherwise
-      // swinging against the legs while running, hanging loose while idle.
-      ctx.strokeStyle = trimFor(player.team);
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      if (celebrating) {
-        ctx.moveTo(bx - 9, by - 6);
-        ctx.lineTo(bx - 14, by - 22);
-        ctx.moveTo(bx + 9, by - 6);
-        ctx.lineTo(bx + 14, by - 22);
-      } else if (kicking) {
-        ctx.moveTo(bx - 9, by - 6);
-        ctx.lineTo(bx - 13 - player.faceX * 4, by + 4);
-        ctx.moveTo(bx + 9, by - 6);
-        ctx.lineTo(bx + 13 - player.faceX * 4, by + 4);
-      } else {
-        ctx.moveTo(bx - 9, by - 6);
-        ctx.lineTo(bx - 13, by + 4 - stride * 0.5);
-        ctx.moveTo(bx + 9, by - 6);
-        ctx.lineTo(bx + 13, by + 4 + stride * 0.5);
-      }
-      ctx.stroke();
-      // Torso: the team shirt, trim outline, number on the chest.
-      ctx.fillStyle = kitFor(player.team);
-      ctx.fillRect(bx - 9, by - 10, 18, 20);
-      ctx.strokeStyle = trimFor(player.team);
-      ctx.lineWidth = 2;
-      ctx.strokeRect(bx - 9, by - 10, 18, 20);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(player.num), bx, by + 0.5);
-      // Head: skin circle turned a little toward the facing direction, dark hair
-      // on top, so each figure clearly faces one way.
-      const headX = bx + player.faceX * 3;
-      const headY = by - 17 + player.faceY * 2;
-      ctx.fillStyle = '#f2c89b';
-      ctx.beginPath();
-      ctx.arc(headX, headY, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#7a5a3a';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(headX, headY, 7.5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = '#2b2118';
-      ctx.beginPath();
-      ctx.arc(headX, headY, 7.5, Math.PI, Math.PI * 2);
-      ctx.fill();
       if (player.role === 'GK') {
         ctx.fillStyle = '#ffd23f';
         ctx.font = 'bold 10px system-ui, sans-serif';
-        ctx.fillText('GK', bx, by - 32);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('GK', x, y - 36);
       }
       if (isControlled) {
         const w = 44;
-        const barY = by + 22;
+        const barY = y + 24;
         panel(x - w / 2, barY, w, 6, 'rgba(0,0,0,0.55)');
         const staminaColor = player.stamina > 30 ? '#7CFC00' : '#ff5252';
         panel(x - w / 2, barY, (w * player.stamina) / 100, 6, staminaColor);
@@ -299,10 +350,6 @@ export function createRenderer(canvas, random) {
     ctx.beginPath();
     ctx.arc(x, y - lift, 3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#ffd23f';
-    ctx.font = 'bold 10px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    if (ball.vz > 40) ctx.fillText('RISING SHOT', x + 14, y - lift);
   };
 
   const drawScoreboard = (state, screen) => {
@@ -337,6 +384,26 @@ export function createRenderer(canvas, random) {
     ctx.fillText(status, 1256, 40);
   };
 
+  // Which view the camera is showing, just under the scoreboard in screen space
+  // so it reads in either view: the global view, or the personal close-up and
+  // who it follows. It sits above the pitch (y 92), not at the bottom, because
+  // the page header pushes the canvas down and the bottom strip is cut off in a
+  // 1280x800 viewport screenshot.
+  const drawCameraLabel = (screen) => {
+    if (screen !== SCREEN_PLAY) return;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    const label = cameraMode === CAMERA_PERSONAL
+      ? `VIEW: PERSONAL — following ${focusLabel} · press V for GLOBAL`
+      : 'VIEW: GLOBAL — whole pitch · press V for PERSONAL';
+    const w = ctx.measureText(label).width + 20;
+    panel(12, 92, w, 26, 'rgba(0,0,0,0.55)');
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillText(label, 22, 106);
+  };
+
   const drawBanner = (text, subtext) => {
     panel(0, 300, CANVAS_W, 190, 'rgba(0,0,0,0.45)');
     ctx.fillStyle = '#ffd23f';
@@ -351,57 +418,13 @@ export function createRenderer(canvas, random) {
     }
   };
 
-  // The referee's segment after a goal: a little referee figure in a striped
-  // shirt, one arm raised with the whistle, standing at the centre spot while
-  // the GOAL! banner is up. Drawn in code like everything else — no images.
-  const drawReferee = () => {
-    const x = 640;
-    const y = 560;
-    // Legs: black trousers.
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(x - 6, y + 40);
-    ctx.lineTo(x - 9, y + 68);
-    ctx.moveTo(x + 6, y + 40);
-    ctx.lineTo(x + 9, y + 68);
-    ctx.stroke();
-    // Torso: a black-and-white striped shirt.
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(x - 18, y, 36, 42);
-    ctx.fillStyle = '#111111';
-    ctx.fillRect(x - 18, y, 9, 42);
-    ctx.fillRect(x, y, 9, 42);
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x - 18, y, 36, 42);
-    // Left arm down, right arm raised with the whistle.
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(x - 18, y + 8);
-    ctx.lineTo(x - 26, y + 26);
-    ctx.moveTo(x + 18, y + 8);
-    ctx.lineTo(x + 30, y - 16);
-    ctx.stroke();
-    ctx.fillStyle = '#ffd23f';
-    ctx.beginPath();
-    ctx.arc(x + 32, y - 18, 5, 0, Math.PI * 2);
-    ctx.fill();
-    // Head with a black cap.
-    ctx.fillStyle = '#f2c89b';
-    ctx.beginPath();
-    ctx.arc(x, y - 12, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#111111';
-    ctx.beginPath();
-    ctx.arc(x, y - 12, 10, Math.PI, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 20px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('The referee points to the centre spot — play resumes', x, y + 92);
+  // The goal banner names the scorer and their celebration, so the moment reads
+  // even without the players in frame: "No. 9 scores! Shirt Point".
+  const goalSubtext = (state) => {
+    const scorer = state.scorer;
+    if (scorer === null || scorer === undefined) return `${state.scoreRed} — ${state.scoreBlue}`;
+    const name = (CELEBRATIONS[scorer.num] || CELEBRATIONS[2]).name;
+    return `No. ${scorer.num} scores! ${name} — ${state.scoreRed} — ${state.scoreBlue}`;
   };
 
   const drawTitle = () => {
@@ -416,19 +439,23 @@ export function createRenderer(canvas, random) {
     ctx.fillText('5-a-side soccer under the lights — Ember Reds vs Tide Blues', 640, 280);
     ctx.font = '22px system-ui, sans-serif';
     ctx.fillStyle = '#cfe8d4';
-    ctx.fillText('WASD / Arrows — move     Space — pass, hold Space to charge a shot', 640, 360);
-    ctx.fillText('Shift — sprint (uses stamina)     Click — pass toward the mouse', 640, 400);
-    ctx.fillText('C — switch to another red player     P — pause     M — mute     R — restart', 640, 440);
+    ctx.fillText('WASD / Arrows — move     Space — pass, hold Space to charge a shot', 640, 350);
+    ctx.fillText('Shift — sprint (uses stamina)     Click — pass toward the mouse', 640, 388);
+    ctx.fillText('C — switch to another red player     V — switch camera     P — pause     M — mute     R — restart', 640, 426);
     ctx.fillStyle = '#7CFC00';
     ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.fillText('First to lead when the 2:00 clock hits zero wins — press Enter to kick off', 640, 520);
+    ctx.fillText('First to lead when the 2:00 clock hits zero wins — press Enter to kick off', 640, 500);
     ctx.fillStyle = '#ffffff';
     ctx.font = '22px system-ui, sans-serif';
-    ctx.fillText('Enter — Human vs AI: you are Ember, C switches the player you control', 640, 560);
-    ctx.fillText('2 — Watch AI vs AI: both teams play themselves', 640, 592);
+    ctx.fillText('Enter — Human vs AI: you are Ember, C switches the player you control', 640, 540);
+    ctx.fillText('2 — Watch AI vs AI: both teams play themselves', 640, 572);
+    ctx.fillStyle = '#ffd23f';
+    ctx.font = '20px system-ui, sans-serif';
+    ctx.fillText('V — camera: GLOBAL shows the whole pitch, PERSONAL follows your player up close', 640, 604);
+    ctx.fillText('Every scorer celebrates their own way — No. 9 points to the shirt, No. 7 backflips, No. 3 slides', 640, 636);
     ctx.fillStyle = '#9aa5b1';
     ctx.font = '17px system-ui, sans-serif';
-    ctx.fillText('Two-minute match · no offside · goals, tackles, stamina and a roaring crowd', 640, 580);
+    ctx.fillText('Two-minute match · no offside · goals, tackles, stamina and a roaring crowd', 640, 668);
   };
 
   const drawOver = (state) => {
@@ -456,17 +483,74 @@ export function createRenderer(canvas, random) {
 
   let time = 0;
   return {
+    // Switch the camera: 'global' for the whole pitch, 'personal' for the
+    // close-up. Switching to personal snaps the camera onto its target at once,
+    // so there is no long pan across the pitch on the first frame.
+    setCamera(mode) {
+      cameraMode = mode === CAMERA_PERSONAL ? CAMERA_PERSONAL : CAMERA_GLOBAL;
+      if (cameraMode === CAMERA_PERSONAL) {
+        camX = focusX;
+        camY = focusY;
+      } else {
+        camX = CANVAS_W / 2;
+        camY = 430;
+      }
+    },
+    cameraMode() {
+      return cameraMode;
+    },
+    // Where the personal camera should look, in canvas pixels, and a label for
+    // it ("No. 9"). main.js calls this every frame with the player to follow.
+    setFocus(x, y, label) {
+      focusX = x;
+      focusY = y;
+      if (label !== undefined) focusLabel = label;
+    },
+    // Turn a canvas position (a mouse click) back into pitch coordinates: undo
+    // the camera — in the global view that is just the pitch offset, in the
+    // personal view it also undoes the zoom around the camera centre.
+    screenToPitch(sx, sy) {
+      const zoom = cameraMode === CAMERA_PERSONAL ? CAMERA_ZOOM : 1;
+      const wx = camX + (sx - CANVAS_W / 2) / zoom;
+      const wy = camY + (sy - CANVAS_H / 2) / zoom;
+      return { x: wx - ORIGIN_X, y: wy - ORIGIN_Y };
+    },
     draw(state, screen) {
       time += 1 / 60;
+      // The stands are the stadium backdrop, so they always fill the screen.
       drawStands(state, time);
+      // The world — pitch, goals, ball, players — is drawn under the camera:
+      // the global view is the identity (zoom 1, centred), the personal view
+      // zooms in and follows its target, eased toward it and clamped near the
+      // pitch so the window never drifts into empty stands.
+      let zoom = 1;
+      if (cameraMode === CAMERA_PERSONAL) {
+        camX += (focusX - camX) * CAMERA_FOLLOW;
+        camY += (focusY - camY) * CAMERA_FOLLOW;
+        const viewW = CANVAS_W / CAMERA_ZOOM;
+        const viewH = CANVAS_H / CAMERA_ZOOM;
+        camX = Math.max(ORIGIN_X + viewW / 2 - 120, Math.min(ORIGIN_X + PITCH_WIDTH - viewW / 2 + 120, camX));
+        camY = Math.max(ORIGIN_Y + viewH / 2 - 60, Math.min(ORIGIN_Y + PITCH_HEIGHT - viewH / 2 + 60, camY));
+        zoom = CAMERA_ZOOM;
+      }
+      ctx.save();
+      ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-camX, -camY);
       drawPitch();
       drawGoals();
       drawBall(state);
       drawPlayers(state, state.controlled, time);
+      ctx.restore();
+      // The scoreboard, banners and overlays are screen-space, so they read
+      // the same in either view.
       drawScoreboard(state, screen);
+      drawCameraLabel(screen);
+      // After a goal, the GOAL! banner names the scorer and their celebration.
+      // There is no referee figure: the celebration is the players' moment, and
+      // the whistle sound (in main.js) is the only referee in the game.
       if (state.phase === 'goal' && screen === SCREEN_PLAY) {
-        drawBanner('GOAL!', `${state.scoreRed} — ${state.scoreBlue}`);
-        drawReferee();
+        drawBanner('GOAL!', goalSubtext(state));
       }
       if (screen === SCREEN_TITLE) drawTitle();
       if (screen === SCREEN_PAUSED) drawBanner('PAUSED', 'Press P to resume');

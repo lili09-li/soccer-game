@@ -27,7 +27,7 @@ const FORMATION = [
   ['GK', 0.07, 0.5, 1],
   ['DF', 0.28, 0.28, 2],
   ['DF', 0.28, 0.72, 3],
-  ['MF', 0.48, 0.5, 8],
+  ['MF', 0.48, 0.5, 7],
   ['FW', 0.65, 0.5, 9],
 ];
 
@@ -56,6 +56,10 @@ export function createWorld(random) {
     crowdExcite: 0,
     lastScorer: 1,
     seed: 0,
+    // Who scored the last goal, and who took the last shot: the renderer uses
+    // the scorer to pick that shirt's own celebration. Cleared at kickoff.
+    scorer: null,
+    lastShooter: null,
   };
 
   // Build both teams from the formation: Ember first, then Tide mirrored.
@@ -96,6 +100,8 @@ export function createWorld(random) {
     state.ball = { x: CENTER_X, y: CENTER_Y, vx: 0, vy: 0, z: 0, vz: 0, owner: kicker };
     state.controlled = 4;
     state.charge = 0;
+    state.scorer = null;
+    state.lastShooter = null;
   };
 
   // A fresh match: wipe the scoreboard and the stats, then kick off with Tide.
@@ -116,8 +122,11 @@ export function createWorld(random) {
 
   // A goal: light up the scoreboard, raise a banner, fire up the crowd, and hand
   // the ball back for a kickoff. Returns which side scored, as an event flag.
-  // The match then pauses for the referee segment (GOAL_SEGMENT_SECONDS): the
-  // clock does not run while the referee shows the goal, then play resumes.
+  // The scorer is whoever took the last shot for that side (falling back to the
+  // scoring side's player nearest the goal, for a deflection or an own goal), so
+  // the renderer can give that shirt its own celebration. The match then pauses
+  // for the celebration segment (GOAL_SEGMENT_SECONDS): the clock does not run
+  // while the scorer celebrates, then play resumes. No referee is drawn.
   const goalFor = (team) => {
     const ball = state.ball;
     ball.owner = null;
@@ -129,6 +138,23 @@ export function createWorld(random) {
     state.banner = 'GOAL!';
     state.phase = 'goal';
     state.lastScorer = team;
+    const shooter = state.lastShooter;
+    if (shooter !== null && shooter.team === team) {
+      state.scorer = shooter;
+    } else {
+      const goalX = team === 0 ? PITCH_WIDTH : 0;
+      let best = null;
+      let bestDist = Infinity;
+      for (const player of state.players) {
+        if (player.team !== team) continue;
+        const d = Math.hypot(player.x - goalX, player.y - CENTER_Y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = player;
+        }
+      }
+      state.scorer = best;
+    }
     if (team === 0) state.scoreRed += 1;
     else state.scoreBlue += 1;
     return team === 0 ? EVENT_GOAL_RED : EVENT_GOAL_BLUE;
@@ -261,6 +287,8 @@ export function createWorld(random) {
 
   // Shoot at the opposing goal with a little inaccuracy that shrinks as the shot
   // charges up. A fully charged shot is fast and flat; a tap is slower and wider.
+  // The shooter is remembered as the last shooter, so a goal that follows credits
+  // the right shirt with its own celebration.
   const shootBall = (shooter, power) => {
     const goalX = shooter.team === 0 ? PITCH_WIDTH : 0;
     const spread = random.range(-80, 80);
@@ -271,6 +299,7 @@ export function createWorld(random) {
     else state.shotsBlue += 1;
     shooter.kickT = KICK_ANIM_SECONDS;
     shooter.passCd = random.range(PASS_INTERVAL_MIN, PASS_INTERVAL_MAX);
+    state.lastShooter = shooter;
     return EVENT_KICK;
   };
 

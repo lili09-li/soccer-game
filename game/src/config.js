@@ -31,6 +31,10 @@ export const BLUE_SHORT = 'TID';
 export const BLUE_KIT = '#2563eb';
 export const BLUE_TRIM = '#ffffff';
 export const BLUE_ATTACK = -1;
+// Keepers wear their own kit — bright yellow with black trim — so they read as
+// keepers at a glance instead of just another outfield shirt with a GK label.
+export const GK_KIT = '#f9a825';
+export const GK_TRIM = '#212121';
 
 // The players: how big they are, how fast they move, and how stamina works.
 export const PLAYER_RADIUS = 15;
@@ -54,6 +58,15 @@ export const PASS_SPEED = 520;
 export const SHOT_SPEED = 780;
 export const MAX_CHARGE = 1.0;
 export const CHARGE_RATE = 1.4;
+
+// The camera: two views, switched with V. 'global' shows the whole pitch, as
+// before; 'personal' zooms in on one player — the one you control in human mode,
+// the ball carrier in AI-vs-AI mode — so the models read up close. The zoom is
+// the only camera number: at 1.9x the window shows about 670 by 420 pitch units,
+// a player about 84 px tall. The camera follows its target smoothly (see
+// CAMERA_FOLLOW) and is clamped so it never drifts far off the pitch.
+export const CAMERA_ZOOM = 1.9;
+export const CAMERA_FOLLOW = 0.12;
 
 // The AI: how close an opponent must be before a carrier is pressed, how close
 // to goal before a shot is worth it, and how often a carrier looks to pass.
@@ -80,8 +93,11 @@ export const AI_DECISION_MAX = 2.3;
 // Random-pass chance inside the attacking third (outside it, 0.45).
 export const AI_ATTACK_PASS_CHANCE = 0.25;
 
-// How long the referee segment lasts after a goal: play pauses, the referee
-// shows the goal, then the match resumes. The clock does not run during it.
+// How long the goal celebration lasts after a goal: play pauses, the scorer does
+// their own celebration (each shirt number has a different one) while teammates
+// throw their arms up, then the match resumes. The clock does not run during it.
+// 3.5 seconds sits inside the 3–5 second celebration window the game promises.
+// The referee is deliberately not drawn: the celebration is the players' moment.
 export const GOAL_SEGMENT_SECONDS = 3.5;
 
 // How long a player's kick swing lasts after shooting or passing (seconds).
